@@ -179,7 +179,9 @@ void dsProcessPacket(dsRxPacket *inPacket, dsTxPacket *outPacket)
     switch (inPacket->contents.type)
     {
         case ds_type_SYS_COMMAND:
-            dsProcessSysCommand(inPacket, outPacket);
+        	uint32_t outValue;
+            dsProcessSysCommand((ds_sys_command_t)inPacket->contents.address, inPacket->contents.value, &outValue, &reply);
+            outPacket->contents.value = outValue;
             break;
         case ds_type_READ_REGISTER:
             outPacket->contents.value = dsGetRegister(inPacket->contents.address, &reply);
@@ -240,12 +242,8 @@ void dsProcessPacket(dsRxPacket *inPacket, dsTxPacket *outPacket)
     #endif
 }
 
-bool dsProcessSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket)
-{
-    ds_sys_command_t command = (ds_sys_command_t)inputPacket->contents.address;
-    uint32_t value = inputPacket->contents.value;
-    (void)value; // Suppress unused variable warning
-    
+bool dsProcessSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply)
+{    
     if (dsCheckTaskWritePermission())
     {
         switch (command)
@@ -254,8 +252,8 @@ bool dsProcessSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket
                 // write parameters and board name to flash
                 dsWriteParametersToFlash(&PARS);
                 dsWriteBoardNameToFlash(dsBoardName);
-                outputPacket->contents.status = SYS_COMMAND_OK.val;
-                outputPacket->contents.value = 0;
+                *outValue = 0;
+                *reply = SYS_COMMAND_OK;
                 vTaskDelay(portTICK_PERIOD_MS * 2);
                 return true;
                 break;
@@ -263,15 +261,15 @@ bool dsProcessSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket
                 // read parameters and board name from flash
                 dsReadParametersFromFlash(&PARS);
                 dsReadBoardNameFromFlash(dsBoardName, sizeof(dsBoardName));
-                outputPacket->contents.status = SYS_COMMAND_OK.val;
-                outputPacket->contents.value = 0;
+                *outValue = 0;
+                *reply = SYS_COMMAND_OK;
                 vTaskDelay(portTICK_PERIOD_MS * 2);
                 return true;                    
                 break;
             case ds_sys_command_RESET_FIRMWARE:
                 // reset the firmware
-                outputPacket->contents.status = SYS_COMMAND_OK.val;
-                outputPacket->contents.value = 0;
+                *outValue = 0;
+                *reply = SYS_COMMAND_OK;
                 #if (DS_PLATFORM == ESP32)
                 esp_restart();
                 #elif (DS_PLATFORM == STM32)
@@ -281,30 +279,33 @@ bool dsProcessSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket
                 break;
             default:
                 // Try user-defined system command handler
-                if (dsProcessUserSysCommand != NULL && dsProcessUserSysCommand(inputPacket, outputPacket))
+                if (dsProcessUserSysCommand(command, inValue, outValue, reply))
                 {
                     return true;
                 }
                 
-                outputPacket->contents.status = SYS_COMMAND_ERROR.val;
-                outputPacket->contents.value = 0;
+                *outValue = 0;
+                *reply = SYS_COMMAND_ERROR;
                 return false;
                 break;
         }
     }
     else
     {
-        outputPacket->contents.status = CONTROL_INTERFACE_ERROR.val;
-        outputPacket->contents.value = 0;
+        *outValue = 0;
+        *reply = CONTROL_INTERFACE_ERROR;
         return false;
     }
 }
 
-WEAK bool dsProcessUserSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket)
+// WEAK bool dsProcessUserSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket)
+WEAK bool dsProcessUserSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply)
 {
     // Default implementation - command not supported
-    outputPacket->contents.status = SYS_COMMAND_ERROR.val;
-    outputPacket->contents.value = 0;
+    *outValue = 0;
+    *reply = SYS_COMMAND_ERROR;
+    (void)command; // Suppress unused variable warning
+    (void)inValue; // Suppress unused variable warning
     return false;
 }
 

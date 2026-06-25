@@ -4,7 +4,7 @@ A lightweight binary protocol for embedded systems. Read and write device state 
 
 > **Platforms:** ESP32 · STM32 · RP2040 · RP2350 · Generic
 > **Footprint:** ~4–9 KB flash, ~1 KB RAM
-> **Status:** v0.2.4
+> **Status:** v0.2.4.1
 
 ---
 
@@ -214,25 +214,42 @@ The library reserves values **65000–65535**. Everything below that is yours.
 | 65002 | `RESET_FIRMWARE` | Hardware reset |
 
 Add your own by handling the weak hook:
+
 ```c
 typedef enum {
-    cmd_CALIBRATE = 0,
-    cmd_START,
-    cmd_STOP,
-} my_commands_t;
+    cmd_START     = 0,
+    cmd_STOP      = 1,
+    cmd_TRIGGER   = 2,
+    cmd_CALIBRATE = 3,
+} my_sys_commands_t;
 
-bool dsProcessUserSysCommand(const dsRxPacket *in, dsTxPacket *out)
+bool dsProcessUserSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply)
 {
-    switch (in->contents.value) {
-        case cmd_CALIBRATE:
-            run_calibration();
-            out->contents.status = SYS_COMMAND_OK_REPLY_VAL;
+    switch (command)
+    {
+        case cmd_START:
+            start_system();
+            *outValue = 0;
+            *reply = SYS_COMMAND_OK;
             return true;
+
+        case cmd_CALIBRATE:
+            if (!calibrate()) return false;      /* library returns error */
+            *outValue = 0;
+            *reply = SYS_COMMAND_OK;
+            return true;
+
         default:
-            return false;   // library replies with error
+            *outValue = 0;
+            *reply = SYS_COMMAND_ERROR;
+            return false;                         /* unknown → library returns error */
     }
 }
 ```
+
+When `dsProcessSysCommand()` receives a system command, it handles the built-in values `READ_FLASH`, `WRITE_FLASH`, and `RESET_FIRMWARE`. If the command is not built-in, it forwards the request to `dsProcessUserSysCommand()`.
+
+Return `true` when your handler processed the command and set `*reply`; return `false` for unknown or failed commands so the library can respond with a system-command error.
 
 ---
 

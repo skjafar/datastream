@@ -1,6 +1,6 @@
 # Datastream — User Integration Guide
 
-> **Status:** v0.2.4
+> **Status:** v0.2.4.1
 
 A full walkthrough for dropping the datastream library into an embedded project without modifying its source. For protocol details and API reference, see [README.md](README.md).
 
@@ -514,26 +514,33 @@ typedef enum {
     cmd_CALIBRATE = 3,
 } my_sys_commands_t;
 
-bool dsProcessUserSysCommand(const dsRxPacket *in, dsTxPacket *out)
+bool dsProcessUserSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply)
 {
-    switch (in->contents.value) {
+    switch (command)
+    {
         case cmd_START:
             start_system();
-            out->contents.status = SYS_COMMAND_OK_REPLY_VAL;
+            *outValue = 0;
+            *reply = SYS_COMMAND_OK;
             return true;
 
         case cmd_CALIBRATE:
             if (!calibrate()) return false;      /* library returns error */
-            out->contents.status = SYS_COMMAND_OK_REPLY_VAL;
+            *outValue = 0;
+            *reply = SYS_COMMAND_OK;
             return true;
 
         default:
+            *outValue = 0;
+            *reply = SYS_COMMAND_ERROR;
             return false;                         /* unknown → library returns error */
     }
 }
 ```
 
-Return `true` when you've handled the command (and set the reply status), `false` to let the library reply with a system-command error.
+`dsProcessSysCommand()` handles the built-in values `READ_FLASH`, `WRITE_FLASH`, and `RESET_FIRMWARE`. Non-built-in system commands are forwarded to `dsProcessUserSysCommand()`.
+
+Return `true` when your handler processed the command and set `*reply`; return `false` for unknown or failed commands so the library can return the system-command error.
 
 ---
 

@@ -174,7 +174,7 @@ enum __attribute__((packed)) ds_reply_values
 #define CRC_ERROR_REPLY_STRING                  "CRC Error\r\n"
 
 
-// A union to hold the datastream output packet, can be acessed as a buffer or as a structure
+// A union to hold the datastream output packet, can be accessed as a buffer or as a structure
 // aligned(4) ensures value (at offset 4) is always naturally aligned -> atomic 32-bit access without a critical section
 typedef union __attribute__((aligned(4)))
 {
@@ -348,26 +348,30 @@ bool dsCheckTaskWritePermission(void);
  * - READ_FLASH: Load parameters from flash
  * - WRITE_FLASH: Save parameters to flash
  * - RESET_FIRMWARE: Trigger system reset
- * - User-defined commands (0–199, routed to dsProcessUserSysCommand)
+ * - User-defined commands (0–64999, routed to dsProcessUserSysCommand)
  *
- * @param[in]  inputPacket  Pointer to command packet
- * @param[out] outputPacket Pointer to response packet
+ * @param[in]  command   System command to process
+ * @param[in]  inValue   Input value for the command
+ * @param[out] outValue  Pointer to store output value for the command
+ * @param[out] reply     Pointer to reply structure to set status
  * @return true if command processed, false otherwise
  */
-bool dsProcessSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket);
+bool dsProcessSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply);
 
 /**
  * @brief Process user-defined system commands (weak function)
  *
  * Override to handle custom system commands (any command value not matching 200–202).
  *
- * @param[in]  inputPacket  Pointer to command packet
- * @param[out] outputPacket Pointer to response packet
+ * @param[in]  command   System command to process
+ * @param[in]  inValue   Input value for the command
+ * @param[out] outValue  Pointer to store output value for the command
+ * @param[out] reply     Pointer to reply structure to set status
  * @return true if command processed, false if unknown
  *
  * @note This is a weak function - override in your application
  */
-bool dsProcessUserSysCommand(const dsRxPacket *inputPacket, dsTxPacket *outputPacket) __attribute__((weak));
+bool dsProcessUserSysCommand(ds_sys_command_t command, uint32_t inValue, uint32_t *outValue, reply_t *reply);
 
 /**
  * @brief Process control interface command
