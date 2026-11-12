@@ -316,6 +316,7 @@ void dsPacketSizeError(uint16_t inPacketSize, dsTxPacket *outPacket)
     // This function is called when the received packet size is not equal to DATASTREAM_INPUT_SIZE
     // It will return an error message in the output packet
     outPacket->contents.status = PACKET_SIZE_ERROR.val;
+    outPacket->contents.address = 0; // no request address to echo; never the previous reply's
     outPacket->contents.value = 0; // no value for error
     #if (CRC8_ENABLE == 1)
     outPacket->contents.crc = dsCalcCRC8(outPacket->buffer, DATASTREAM_OUTPUT_SIZE - 1); // Calculate CRC for the output packet

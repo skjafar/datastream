@@ -2,6 +2,10 @@
 
 All notable changes to the Datastream library.
 
+## [0.3.3.1] - 2026-11-13
+
+- `PACKET_SIZE_ERROR` replies carry address 0 instead of repeating the previous reply's address.
+
 ## [0.3.3.0] - 2026-11-13
 
 - Version aligned with DSHub 0.3.3, which speaks this protocol; the fourth part restarts at 0.
