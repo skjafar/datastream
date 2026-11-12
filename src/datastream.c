@@ -181,6 +181,7 @@ void dsProcessPacket(dsRxPacket *inPacket, dsTxPacket *outPacket)
         case ds_type_SYS_COMMAND:
         	uint32_t outValue;
             dsProcessSysCommand((ds_sys_command_t)inPacket->contents.address, inPacket->contents.value, &outValue, &reply);
+            outPacket->contents.status = reply.val;
             outPacket->contents.value = outValue;
             break;
         case ds_type_READ_REGISTER:
@@ -210,6 +211,7 @@ void dsProcessPacket(dsRxPacket *inPacket, dsTxPacket *outPacket)
             } else {
                 outPacket->contents.status = CONTROL_INTERFACE_ERROR.val;
             }
+            outPacket->contents.value = 0;
             break;
         case ds_type_READ_SYSTEM_REGISTER:
             outPacket->contents.value = dsGetSystemRegister(inPacket->contents.address, &reply);

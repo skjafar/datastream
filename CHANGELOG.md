@@ -2,6 +2,12 @@
 
 All notable changes to the Datastream library.
 
+## [0.3.3.0] - 2026-11-13
+
+- Version aligned with DSHub 0.3.3, which speaks this protocol; the fourth part restarts at 0.
+- Fixed system command replies carrying the previous reply's status: `dsProcessPacket()` now sets the status from the command's reply.
+- Take Control replies now carry a value of 0 instead of the previous reply's value.
+
 ## [0.2.4.1] - 2026-06-24
 
 - Added `CHANGELOG.md` to document the library release history.
