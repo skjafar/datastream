@@ -61,7 +61,16 @@ void dsSetRegister(uint16_t address, uint32_t value, reply_t * reply)
     {
         if (address < DS_REGISTER_COUNT)
         {
-            if (address >= DS_REGISTERS_READ_ONLY_COUNT)
+            if (address < DS_REGISTERS_READ_ONLY_COUNT)
+            {
+                *reply = PERMISSION_ERROR;
+            }
+            else if (!dsRegisterValidateCallback(address, value))
+            {
+                // Refused by the application: nothing is stored.
+                *reply = VALUE_ERROR;
+            }
+            else
             {
                 uint32_t oldValue = REGS.byAddress[address]; // Store the old value before changing
 
@@ -73,10 +82,6 @@ void dsSetRegister(uint16_t address, uint32_t value, reply_t * reply)
 
                 // Log the register write operation
                 DS_LOGI("Register at address %" PRIu32 " set to value %" PRIu32, address, value);
-            }
-            else
-            {
-                *reply = PERMISSION_ERROR;
             }
         }
         else
@@ -146,6 +151,14 @@ WEAK void dsInitializeRegisters(ds_registers_t * regList)
 WEAK void dsRegisterSetCallback(uint16_t address, uint32_t oldValue, uint32_t newValue)
 {
     // Default: do nothing
+}
+
+WEAK bool dsRegisterValidateCallback(uint16_t address, uint32_t value)
+{
+    // Default: accept every value
+    (void)address;
+    (void)value;
+    return true;
 }
 
 WEAK void dsRegisterGetCallback(uint16_t address, uint32_t value)

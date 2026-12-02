@@ -59,6 +59,7 @@ const reply_t CONTROL_INTERFACE_ERROR    = { .val = CONTROL_INTERFACE_ERROR_REPL
 const reply_t SYNTAX_ERROR               = { .val = SYNTAX_ERROR_REPLY_VAL,               .string = SYNTAX_ERROR_REPLY_STRING };
 const reply_t PARAMETERS_ERROR           = { .val = PARAMETERS_ERROR_REPLY_VAL,           .string = PARAMETERS_ERROR_REPLY_STRING };
 const reply_t CRC_ERROR                  = { .val = CRC_ERROR_REPLY_VAL,                  .string = CRC_ERROR_REPLY_STRING };
+const reply_t VALUE_ERROR                = { .val = VALUE_ERROR_REPLY_VAL,                .string = VALUE_ERROR_REPLY_STRING };
 
 #if (CRC8_ENABLE == 1)
 #include <stddef.h>

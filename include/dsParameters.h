@@ -63,6 +63,7 @@ extern ds_parameters_t PARS;
  * Writes a value to the specified parameter. Enforces:
  * - Write permission check (task must have control)
  * - Address bounds checking
+ * - Value check by dsParameterValidateCallback() (VALUE_ERROR if refused)
  *
  * @param[in]  address Parameter index (0 to DS_PARAMETER_COUNT-1)
  * @param[in]  value   Value to write
@@ -70,6 +71,7 @@ extern ds_parameters_t PARS;
  *
  * @note Changes are stored in RAM only until dsWriteParametersToFlash() is called
  * @note Triggers dsParameterSetCallback() on successful write
+ * @note A refused value is not written and no set callback is called
  */
 void dsSetParameter(uint16_t address, uint32_t value, reply_t * reply);
 
@@ -185,6 +187,23 @@ void dsInitializeParameters(ds_parameters_t * parList);
  * @note Changes are not automatically saved to flash
  */
 void dsParameterSetCallback(uint16_t address, uint32_t oldValue, uint32_t newValue);
+
+/**
+ * @brief Callback invoked before a parameter write, to accept or refuse the value (weak function)
+ *
+ * Override to range-check values sent by the host or the CLI. Return false to
+ * refuse: the parameter keeps its old value, dsParameterSetCallback() is not
+ * called, and the reply is VALUE_ERROR.
+ *
+ * @param[in] address Parameter index about to be written
+ * @param[in] value   Value about to be written (raw 32 bits; reinterpret for float parameters)
+ * @return true to write the value, false to refuse it
+ *
+ * @note This is a weak function - the default accepts every value
+ * @note Called BEFORE the value is stored, so a refused value is never visible
+ * @note Only dsSetParameter() calls it; whole-struct loads (flash) do not
+ */
+bool dsParameterValidateCallback(uint16_t address, uint32_t value);
 
 /**
  * @brief Callback invoked after parameter read (weak function)

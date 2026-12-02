@@ -34,7 +34,16 @@ void dsSetParameter(uint16_t address, uint32_t value, reply_t * reply)
     // Check if the current task has permission to write to registers or parameters
     if (dsCheckTaskWritePermission())
     {
-        if (address < DS_PARAMETER_COUNT)
+        if (address >= DS_PARAMETER_COUNT)
+        {
+            *reply = ADDRESS_OUT_OF_RANGE_ERROR;
+        }
+        else if (!dsParameterValidateCallback(address, value))
+        {
+            // Refused by the application: nothing is stored.
+            *reply = VALUE_ERROR;
+        }
+        else
         {
             uint32_t oldValue = PARS.byAddress[address]; // Store the old value before changing
             
@@ -43,10 +52,6 @@ void dsSetParameter(uint16_t address, uint32_t value, reply_t * reply)
             dsParameterSetCallback(address, oldValue, value);
             
             *reply = WRITE_PARAMETER_OK;
-        }
-        else
-        {
-            *reply = ADDRESS_OUT_OF_RANGE_ERROR;
         }
     }
     else
@@ -133,6 +138,14 @@ WEAK void dsSetParametersDefaults(ds_parameters_t * parList)
 WEAK void dsParameterSetCallback(uint16_t address, uint32_t oldValue, uint32_t newValue) 
 {
       // Default: do nothing
+}
+
+/* Callback before a parameter is set: accept every value by default */
+WEAK bool dsParameterValidateCallback(uint16_t address, uint32_t value)
+{
+    (void)address;
+    (void)value;
+    return true;
 }
 
 /* Callback for when a parameter is read */

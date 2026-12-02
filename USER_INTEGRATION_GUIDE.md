@@ -1,6 +1,6 @@
 # Datastream — User Integration Guide
 
-> **Status:** v0.3.3.1
+> **Status:** v0.3.4.0
 
 A full walkthrough for dropping the datastream library into an embedded project without modifying its source. For protocol details and API reference, see [README.md](README.md).
 
@@ -623,6 +623,15 @@ void dsParameterGetCallback(uint16_t addr, uint32_t val);
 ```
 
 Useful for triggering side effects (e.g. reconfigure a PWM when `SETPOINT` changes).
+
+### Refuse bad values
+
+```c
+bool dsRegisterValidateCallback(uint16_t addr, uint32_t val);
+bool dsParameterValidateCallback(uint16_t addr, uint32_t val);
+```
+
+Called by `dsSetRegister()` / `dsSetParameter()` before the value is stored, for writes from the host and the CLI. Return `false` to refuse: nothing is written, the set callback is not called, and the reply is `VALUE_ERROR` (-10, "Value error"). The default accepts everything. `val` is the raw 32 bits, so reinterpret it for float entries (e.g. reject NaN with `isfinite()`). Whole-struct loads such as `dsReadParametersFromFlash()` do not go through it.
 
 ### Packet-level hooks
 

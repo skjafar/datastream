@@ -113,12 +113,14 @@ void dsSetSystemRegister(uint16_t address, uint32_t value, reply_t *reply);
  * - Write permission check (task must have control)
  * - Read-only protection (first DS_REGISTERS_READ_ONLY_COUNT registers)
  * - Address bounds checking
+ * - Value check by dsRegisterValidateCallback() (VALUE_ERROR if refused)
  *
  * @param[in]  address Register index (0 to DS_REGISTER_COUNT-1)
  * @param[in]  value   Value to write
  * @param[out] reply   Operation result (WRITE_REGISTER_OK, PERMISSION_ERROR, etc.)
  *
  * @note Triggers dsRegisterSetCallback() on successful write
+ * @note A refused value is not written and no set callback is called
  */
 void dsSetRegister(uint16_t address, uint32_t value, reply_t * reply);
 
@@ -174,6 +176,23 @@ void dsInitializeRegisters(ds_registers_t * regList);
  * @note Called AFTER register value is updated
  */
 void dsRegisterSetCallback(uint16_t address, uint32_t oldValue, uint32_t newValue);
+
+/**
+ * @brief Callback invoked before a register write, to accept or refuse the value (weak function)
+ *
+ * Override to range-check values sent by the host or the CLI. Return false to
+ * refuse: the register keeps its old value, dsRegisterSetCallback() is not
+ * called, and the reply is VALUE_ERROR. Only called for writable registers
+ * (read-only ones are refused with PERMISSION_ERROR first).
+ *
+ * @param[in] address Register index about to be written
+ * @param[in] value   Value about to be written (raw 32 bits; reinterpret for float registers)
+ * @return true to write the value, false to refuse it
+ *
+ * @note This is a weak function - the default accepts every value
+ * @note Called BEFORE the value is stored, so a refused value is never visible
+ */
+bool dsRegisterValidateCallback(uint16_t address, uint32_t value);
 
 /**
  * @brief Callback invoked after register read (weak function)

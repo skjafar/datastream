@@ -152,6 +152,7 @@ enum __attribute__((packed)) ds_reply_values
     SYNTAX_ERROR_REPLY_VAL                  = -7,
     PARAMETERS_ERROR_REPLY_VAL              = -8,
     CRC_ERROR_REPLY_VAL                     = -9,
+    VALUE_ERROR_REPLY_VAL                   = -10,
 
     DS_REPLY_VAL_DUMMY                      = 0x7FFF  // Ensure enum is 16-bit (matches int16_t status field in packet)
 };
@@ -172,6 +173,7 @@ enum __attribute__((packed)) ds_reply_values
 #define SYNTAX_ERROR_REPLY_STRING               "Syntax Error\r\n"
 #define PARAMETERS_ERROR_REPLY_STRING           "Parameters Error\r\n"
 #define CRC_ERROR_REPLY_STRING                  "CRC Error\r\n"
+#define VALUE_ERROR_REPLY_STRING                "Value error\r\n"
 
 
 // A union to hold the datastream output packet, can be accessed as a buffer or as a structure
@@ -264,6 +266,7 @@ extern const reply_t PERMISSION_ERROR;            /**< Attempted write to read-o
 extern const reply_t CONTROL_INTERFACE_ERROR;     /**< Task lacks write permission */
 extern const reply_t SYNTAX_ERROR;                /**< Command syntax error */
 extern const reply_t PARAMETERS_ERROR;            /**< Invalid parameters */
+extern const reply_t VALUE_ERROR;                 /**< Value refused by a validate callback, nothing written */
 /** @} */
 
 /**

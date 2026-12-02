@@ -2,6 +2,12 @@
 
 All notable changes to the Datastream library.
 
+## [0.3.4.0] - 2026-12-02
+
+- New reply `VALUE_ERROR` (-10, "Value error").
+- New weak hooks `dsParameterValidateCallback()` and `dsRegisterValidateCallback()`, called before a write is stored. Returning false refuses the value: nothing is written, no set callback runs, and the reply is `VALUE_ERROR`. The defaults accept every value, so existing applications behave as before.
+- DSHub should name reply -10; until it does, it shows an unnamed error code.
+
 ## [0.3.3.1] - 2026-11-13
 
 - `PACKET_SIZE_ERROR` replies carry address 0 instead of repeating the previous reply's address.

@@ -4,7 +4,7 @@ A lightweight binary protocol for embedded systems. Read and write device state 
 
 > **Platforms:** ESP32 · STM32 · RP2040 · RP2350 · Generic
 > **Footprint:** ~4–9 KB flash, ~1 KB RAM
-> **Status:** v0.3.3.1
+> **Status:** v0.3.4.0
 
 ---
 
@@ -202,6 +202,7 @@ Positive = success, negative = error.
 | | | -7 | Syntax error |
 | | | -8 | Parameters error |
 | | | -9 | CRC error |
+| | | -10 | Value refused (nothing written) |
 
 ### System commands
 
@@ -396,6 +397,10 @@ SYS_REGS.byName.COUNTER_1HZ++;
 bool dsProcessUserDefinedType(dsRxPacket *in, dsTxPacket *out, reply_t *reply);
 bool dsProcessUserSysCommand(const dsRxPacket *in, dsTxPacket *out);
 void dsErrorCallback(reply_t reply, dsRxPacket *in, dsTxPacket *out);
+
+// Accept or refuse a write before it is stored (false -> VALUE_ERROR)
+bool dsRegisterValidateCallback(uint16_t addr, uint32_t val);
+bool dsParameterValidateCallback(uint16_t addr, uint32_t val);
 
 // React to reads/writes
 void dsRegisterSetCallback(uint16_t addr, uint32_t oldVal, uint32_t newVal);
