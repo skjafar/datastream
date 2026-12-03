@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#if (DS_PLATFORM == ESP32)
+#include <sys/select.h>
+#endif
+
 #include "dsRegisters.h"
 #include "dsParameters.h"
 
@@ -107,26 +111,52 @@ static void dsGracefulShutdown( dsSocket_t xSocket )
 }
 #endif
 
+/* A socket value that is never a valid socket, on every platform. */
+#if (DS_PLATFORM == ESP32)
+#define DS_TCP_INVALID_SOCKET   (-1)
+#else
+#define DS_TCP_INVALID_SOCKET   FREERTOS_INVALID_SOCKET
+#endif
+
+/* Listen backlog: one client is served, and one more connection can wait.
+ * The second place lets a client connect again directly after its own close,
+ * while the stack still finishes the old connection. A real second client
+ * that takes this place is refused by the task (see prvdsTCPTask). */
+#define DS_TCP_LISTEN_BACKLOG   2
+
+/* Time between the FIN to a refused client and the close of its socket. */
+#define DS_TCP_REFUSE_DELAY_MS  10
+
+/* State of the served client, as seen when another client is waiting. */
+typedef enum
+{
+    dsTCP_PEER_ALIVE,       // still connected: refuse the waiting client
+    dsTCP_PEER_CLOSED,      // closed or in error: serve the waiting client
+    dsTCP_PEER_UNKNOWN      // not known yet: decide at the next poll
+} dsTCPPeerState_t;
+
+static bool dsTCPSocketValid(dsSocket_t xSocket)
+{
+    #if (DS_PLATFORM == ESP32)
+    return xSocket >= 0;
+    #else
+    /* FreeRTOS_accept() returns NULL when its timeout expires. */
+    return (xSocket != NULL) && (xSocket != FREERTOS_INVALID_SOCKET);
+    #endif
+}
+
 /**
- * @brief Opens a TCP server socket on the specified port.
+ * @brief Opens the TCP server socket on the specified port.
  *
- * This function creates a TCP socket, sets socket options, binds it to the given port,
- * and starts listening for incoming connections.
+ * The socket stays open for the life of the task. It only listens: each
+ * client gets its own connected socket from accept(), so a new client can
+ * connect while the previous connection is still closing.
  *
- * @param port The port number on which the server will listen for incoming connections.
- * @return On success, returns the socket file descriptor (a non-negative integer).
- *         On failure, returns -1 and logs the error.
- *
- * The function performs the following steps:
- *   1. Creates a socket using AF_INET, SOCK_STREAM, and IPPROTO_IP.
- *   2. Sets the SO_REUSEADDR option to allow reuse of local addresses.
- *   3. Binds the socket to INADDR_ANY and the specified port.
- *   4. Starts listening on the socket with a backlog of 5.
- *
- * Errors are logged using DS_LOGE, and resources are cleaned up on failure.
+ * @param port The port number on which the server listens.
+ * @return The listening socket, or DS_TCP_INVALID_SOCKET on failure.
  */
 #if (DS_PLATFORM == ESP32)
-static int dsOpenTCPServerSocket(uint16_t port)
+static dsSocket_t dsOpenTCPServerSocket(uint16_t port)
 {
     int sock;
     struct sockaddr_in server_addr;
@@ -136,7 +166,7 @@ static int dsOpenTCPServerSocket(uint16_t port)
     if (sock < 0)
     {
         DS_LOGE("Unable to create a TCP socket: errno %d", errno);
-        return -1;
+        return DS_TCP_INVALID_SOCKET;
     }
 
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
@@ -150,14 +180,14 @@ static int dsOpenTCPServerSocket(uint16_t port)
     {
         DS_LOGE("Socket unable to bind: errno %d", errno);
         close(sock);
-        return -1;
+        return DS_TCP_INVALID_SOCKET;
     }
 
-    if (listen(sock, 5) < 0)
+    if (listen(sock, DS_TCP_LISTEN_BACKLOG) < 0)
     {
         DS_LOGE("Error occurred during listen: errno %d", errno);
         close(sock);
-        return -1;
+        return DS_TCP_INVALID_SOCKET;
     }
 
     return sock;
@@ -166,55 +196,37 @@ static int dsOpenTCPServerSocket(uint16_t port)
 static dsSocket_t dsOpenTCPServerSocket(uint16_t port)
 {
     struct freertos_sockaddr xBindAddress;
-    Socket_t xSocket = FREERTOS_INVALID_SOCKET;
-    static const TickType_t xReceiveTimeOut = portMAX_DELAY;
-    const BaseType_t xBacklog = 20;
-    BaseType_t xReuseSocket = pdTRUE;
+    Socket_t xSocket;
+    WinProperties_t xWinProps;
 
-    /* Attempt to open the socket. */
     xSocket = FreeRTOS_socket(FREERTOS_AF_INET, FREERTOS_SOCK_STREAM, FREERTOS_IPPROTO_TCP);
-    if (xSocket != FREERTOS_INVALID_SOCKET)
+    if (xSocket == FREERTOS_INVALID_SOCKET)
     {
-        /* Set a time out so accept() will just wait for a connection. */
-        FreeRTOS_setsockopt( xSocket, 0, FREERTOS_SO_RCVTIMEO, &xReceiveTimeOut, sizeof( xReceiveTimeOut ) );
+        return DS_TCP_INVALID_SOCKET;
+    }
 
-        /* Only one connection will be used at a time, so re-use the listening
-        socket as the connected socket.  See SimpleTCPEchoServer.c for an example
-        that accepts multiple connections. */
-        FreeRTOS_setsockopt( xSocket, 0, FREERTOS_SO_REUSE_LISTEN_SOCKET, &xReuseSocket, sizeof( xReuseSocket ) );
+    /* Buffer and window sizes. Connected sockets copy them from this socket
+     * when the stack creates them. See DS_TCP_RX_BUFFER_SIZE for the reason
+     * of the minimum size. */
+    xWinProps.lTxBufSize = DS_TCP_TX_BUFFER_SIZE;
+    xWinProps.lTxWinSize = DS_TCP_TX_WINDOW_MSS;
+    xWinProps.lRxBufSize = DS_TCP_RX_BUFFER_SIZE;
+    xWinProps.lRxWinSize = DS_TCP_RX_WINDOW_MSS;
+    FreeRTOS_setsockopt(xSocket, 0, FREERTOS_SO_WIN_PROPERTIES, (void *)&xWinProps, sizeof(xWinProps));
 
-        /* Declare an xWinProperties structure. */
-        WinProperties_t  xWinProps;
+    memset((void *)&xBindAddress, 0x00, sizeof(xBindAddress));
+    xBindAddress.sin_port = FreeRTOS_htons(port);
 
-        /* Fill in the required buffer and window sizes.
-         * Datastream packets are only 6-7 bytes, so small buffers suffice. */
-        xWinProps.lTxBufSize = 128;  /* bytes */
-        xWinProps.lTxWinSize = 1;    /* MSS */
-        xWinProps.lRxBufSize = 128;  /* bytes */
-        xWinProps.lRxWinSize = 1;    /* MSS */
+    if (FreeRTOS_bind(xSocket, &xBindAddress, sizeof(xBindAddress)) != 0)
+    {
+        FreeRTOS_closesocket(xSocket);
+        return DS_TCP_INVALID_SOCKET;
+    }
 
-        /* Use the structure with the
-        FREERTOS_SO_WIN_PROPERTIES parameter in a call to
-        FreeRTOS_setsockopt(). */
-        FreeRTOS_setsockopt( xSocket, 0, FREERTOS_SO_WIN_PROPERTIES, ( void * ) &xWinProps, sizeof( xWinProps ) );
-        
-        /* Zero out the bind address structure. */
-        memset((void *)&xBindAddress, 0x00, sizeof(xBindAddress));
-
-        /* Set family and port. */
-        xBindAddress.sin_port = FreeRTOS_htons(port);
-
-        /* Bind the address to the socket. */
-        if (FreeRTOS_bind(xSocket, &xBindAddress, sizeof(xBindAddress)) == -1)
-        {
-            FreeRTOS_closesocket(xSocket);
-            xSocket = FREERTOS_INVALID_SOCKET;
-        }
-        else
-        {
-            /* Start listening for incoming connections. */
-            FreeRTOS_listen(xSocket, xBacklog);
-        }
+    if (FreeRTOS_listen(xSocket, DS_TCP_LISTEN_BACKLOG) != 0)
+    {
+        FreeRTOS_closesocket(xSocket);
+        return DS_TCP_INVALID_SOCKET;
     }
 
     return xSocket;
@@ -222,93 +234,179 @@ static dsSocket_t dsOpenTCPServerSocket(uint16_t port)
 #endif
 
 /**
+ * @brief Takes the next client from the listening socket.
+ *
+ * @param xListen The listening socket.
+ * @param xWait   true: wait until a client connects. false: return at once.
+ * @return The connected socket, or DS_TCP_INVALID_SOCKET if no client waits.
+ */
+static dsSocket_t dsTCPAccept(dsSocket_t xListen, bool xWait)
+{
+    dsSockaddr_t xClient;
+    socklen_t xSize = sizeof(xClient);
+    dsSocket_t xNew;
+
+    #if (DS_PLATFORM == ESP32)
+    if (!xWait)
+    {
+        /* accept() blocks, so look first: is a connection waiting? */
+        fd_set xReadSet;
+        struct timeval xNoWait = { 0, 0 };
+
+        FD_ZERO(&xReadSet);
+        FD_SET(xListen, &xReadSet);
+        if (select(xListen + 1, &xReadSet, NULL, NULL, &xNoWait) <= 0)
+        {
+            return DS_TCP_INVALID_SOCKET;
+        }
+    }
+    xNew = accept(xListen, (struct sockaddr *)&xClient, &xSize);
+    #else
+    /* The receive timeout of a listening socket is the accept() timeout. */
+    TickType_t xTimeout = xWait ? portMAX_DELAY : 0U;
+
+    FreeRTOS_setsockopt(xListen, 0, FREERTOS_SO_RCVTIMEO, &xTimeout, sizeof(xTimeout));
+    xNew = FreeRTOS_accept(xListen, &xClient, &xSize);
+    #endif
+
+    return dsTCPSocketValid(xNew) ? xNew : DS_TCP_INVALID_SOCKET;
+}
+
+/**
+ * @brief Sets the receive timeout of a new connected socket.
+ *
+ * The task then returns from a receive at least every DS_TCP_ACCEPT_POLL_MS,
+ * to look for a waiting second client.
+ */
+static void dsTCPConfigureClient(dsSocket_t xSocket)
+{
+    #if (DS_PLATFORM == ESP32)
+    struct timeval xTimeout = { 0, DS_TCP_ACCEPT_POLL_MS * 1000 };
+
+    setsockopt(xSocket, SOL_SOCKET, SO_RCVTIMEO, &xTimeout, sizeof(xTimeout));
+    #else
+    TickType_t xTimeout = pdMS_TO_TICKS(DS_TCP_ACCEPT_POLL_MS);
+
+    FreeRTOS_setsockopt(xSocket, 0, FREERTOS_SO_RCVTIMEO, &xTimeout, sizeof(xTimeout));
+    #endif
+}
+
+/**
+ * @brief Finds out if the served client is still connected.
+ */
+static dsTCPPeerState_t dsTCPPeerState(dsSocket_t xSocket)
+{
+    #if (DS_PLATFORM == ESP32)
+    uint8_t ucByte;
+    int lResult = recv(xSocket, &ucByte, 1, MSG_PEEK | MSG_DONTWAIT);
+
+    if (lResult > 0)
+    {
+        /* Data waits; a close can be behind it. The receive loop finds out. */
+        return dsTCP_PEER_UNKNOWN;
+    }
+    if ((lResult < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+    {
+        return dsTCP_PEER_ALIVE;
+    }
+    return dsTCP_PEER_CLOSED;
+    #else
+    /* After the client's FIN the state is CLOSE_WAIT, which is not connected. */
+    return (FreeRTOS_issocketconnected(xSocket) == pdTRUE) ? dsTCP_PEER_ALIVE : dsTCP_PEER_CLOSED;
+    #endif
+}
+
+/**
+ * @brief Refuses a second client: ends its connection at once.
+ *
+ * The client sees the connection closed (end of stream) before it gets a
+ * reply, and a reset (RST) for any later packet. It does not wait for a
+ * timeout.
+ */
+static void dsTCPRefuse(dsSocket_t xSocket)
+{
+    #if (DS_PLATFORM == ESP32)
+    /* lwIP sends a reset when it closes a socket with unread data, else a FIN. */
+    close(xSocket);
+    #else
+    /* FreeRTOS_closesocket() alone sends nothing: a client that already sent
+     * its request would wait for a reply until its own timeout. So send a FIN
+     * first. The IP task has a higher priority and sends it within the short
+     * delay; only then free the socket. */
+    FreeRTOS_shutdown(xSocket, FREERTOS_SHUT_RDWR);
+    vTaskDelay(pdMS_TO_TICKS(DS_TCP_REFUSE_DELAY_MS));
+    FreeRTOS_closesocket(xSocket);
+    #endif
+}
+
+/**
  * @brief TCP server task handler for datastream communication.
  *
- * This function implements the main loop for a TCP server that handles datastream packets.
- * It performs the following steps:
- *   - Initializes datastream structures.
- *   - Opens a TCP server socket on the port specified by pvParameters.
- *   - Waits for incoming client connections.
- *   - For each client connection:
- *       - Receives packets of size DATASTREAM_INPUT_SIZE.
- *       - If the received packet size is correct, processes the packet and sends a response.
- *       - If the packet size is incorrect, sends an error response.
- *       - Handles socket errors and closes connections gracefully.
- *   - Cleans up sockets and resources on error or client disconnect.
+ * - Opens one listening socket on the port given in pvParameters.
+ * - Serves one client at a time: it receives packets of DATASTREAM_INPUT_SIZE
+ *   bytes, processes each one and sends the reply.
+ * - A client that connects again directly after its own close is served on
+ *   its first attempt (the listen backlog keeps a place for it).
+ * - A second client that connects while one is served is refused at once.
  *
- * @param pvParameters Pointer to parameters passed to the task (expected to contain the port number).
+ * @param pvParameters The port number, cast to a pointer.
  *
- * @note This function is intended to run as a FreeRTOS task and will delete itself on fatal errors.
- * @note Uses global logging macros (DS_LOGI, DS_LOGE) and relies on external datastream processing functions.
+ * @note This function is a FreeRTOS task. It deletes itself if the listening
+ *       socket cannot be opened.
  */
 void prvdsTCPTask(void *pvParameters)
 {
     int32_t lBytes, lSent;
     size_t uxReceived;      // bytes of the current packet already in rxPacket
+    TickType_t xLastPoll;   // last time the task looked for a second client
+    dsTCPPeerState_t xPeer;
 
-    // Create a socket for listening to incoming connections according to platform
-    dsSockaddr_t client;
     dsSocket_t listeningSocket, connectedSocket;
-
-    socklen_t xSize = sizeof(client);
+    dsSocket_t nextSocket = DS_TCP_INVALID_SOCKET;   // a waiting client, taken from the listen queue
 
     dsTxPacket txPacket;
     dsRxPacket rxPacket;
 
     dsInitialize();
-    
+
     memset(rxPacket.buffer, 0x00, DATASTREAM_INPUT_SIZE);
     memset(txPacket.buffer, 0x00, DATASTREAM_OUTPUT_SIZE);
-    lSent = 0;
+
+    /* The strange casting removes compiler warnings on 32-bit machines. */
+    listeningSocket = dsOpenTCPServerSocket((uint16_t)((uint32_t)pvParameters) & 0xffffUL);
+    if (!dsTCPSocketValid(listeningSocket))
+    {
+        DS_LOGE("Unable to create a TCP socket: errno %d", errno);
+        vTaskDelete(NULL);
+    }
 
     for (;;)
     {
-        /* Attempt to open the socket.  The port number is passed in the task
-        parameter.  The strange casting is to remove compiler warnings on 32-bit
-        machines.  NOTE:  The FREERTOS_SO_REUSE_LISTEN_SOCKET option is used,
-        so the listening and connecting socket are the same - meaning only one
-        connection will be accepted at a time, and that listeningSocket must
-        be created on each iteration. */
-        listeningSocket = dsOpenTCPServerSocket((uint16_t)((uint32_t)pvParameters) & 0xffffUL);
-
-        // Check if the socket was created successfully, if not, delete the task
-        #if (DS_PLATFORM == ESP32)
-        if (listeningSocket < 0)
-        #else
-        if (listeningSocket == FREERTOS_INVALID_SOCKET)
-        #endif
+        // Serve the client that the last connection left waiting, or wait for one.
+        if (dsTCPSocketValid(nextSocket))
         {
-            DS_LOGE("Unable to create a TCP socket: errno %d", errno);
-            // Delete the task if socket creation fails
-            vTaskDelete(NULL);
+            connectedSocket = nextSocket;
+            nextSocket = DS_TCP_INVALID_SOCKET;
         }
-
-        DS_LOGI("Waiting for incoming connection...");
-        #if (DS_PLATFORM == ESP32)
-        connectedSocket = accept(listeningSocket, (struct sockaddr *)&client, &xSize);
-        #else
-        connectedSocket = FreeRTOS_accept(listeningSocket, &client, &xSize);
-        #endif
-
-        // Check if the accept was successful, if not, close the listening socket and continue
-        #if (DS_PLATFORM == ESP32)
-        if (connectedSocket < 0)
-        #else
-        if (connectedSocket != listeningSocket)
-        #endif
+        else
         {
-            DS_LOGE("Unable to accept connection: errno %d", errno);
-            dsGracefulShutdown(listeningSocket);
-            dsGracefulShutdown(connectedSocket);
-            // Continue to the next iteration to wait for a new connection
-            continue;
+            DS_LOGI("Waiting for incoming connection...");
+            connectedSocket = dsTCPAccept(listeningSocket, true);
+            if (!dsTCPSocketValid(connectedSocket))
+            {
+                DS_LOGE("Unable to accept connection: errno %d", errno);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
         }
 
         DS_LOGI("TCPdatastream Client connected");
+        dsTCPConfigureClient(connectedSocket);
 
         lSent = 0;
         uxReceived = 0U;
-        while ( lSent >= 0 )
+        xLastPoll = xTaskGetTickCount();
+        while (lSent >= 0)
         {
             // TCP is a byte stream: one receive can return only part of a packet
             // (the sender or the network can split it anywhere). Ask only for the
@@ -329,50 +427,76 @@ void prvdsTCPTask(void *pvParameters)
                     lSent = dsTCPSend(connectedSocket, txPacket.buffer, DATASTREAM_OUTPUT_SIZE, 0);
                 }
             }
-            else if (lBytes == 0)
+            else if (lBytes < 0)
             {
-                #if (DS_PLATFORM == ESP32)
-                // recv() returns 0 when the peer has closed the connection.
-                DS_LOGI("TCP client closed the connection");
+                // The client closed the connection, or a socket error.
+                DS_LOGI("TCP client connection ended: errno %d", errno);
                 break;
-                #else
-                // FreeRTOS_recv() returns 0 when its receive timeout expires with
-                // no data. Keep any part of a packet and wait again.
-                #endif
             }
-            else
+            // lBytes == 0: the receive timeout expired. Keep any part of a packet.
+
+            // At each poll interval, look for a second client that waits.
+            if ((xTaskGetTickCount() - xLastPoll) >= pdMS_TO_TICKS(DS_TCP_ACCEPT_POLL_MS))
             {
-                // Socket closed or error
-                DS_LOGE("TCP socket error: errno %d", errno);
-                break;
+                xLastPoll = xTaskGetTickCount();
+                if (!dsTCPSocketValid(nextSocket))
+                {
+                    nextSocket = dsTCPAccept(listeningSocket, false);
+                }
+
+                if (dsTCPSocketValid(nextSocket))
+                {
+                    xPeer = dsTCPPeerState(connectedSocket);
+                    if (xPeer == dsTCP_PEER_CLOSED)
+                    {
+                        // The served client has left: serve the waiting one.
+                        break;
+                    }
+                    if (xPeer == dsTCP_PEER_ALIVE)
+                    {
+                        // One client at a time: refuse the second one.
+                        DS_LOGI("Second TCP client refused");
+                        dsTCPRefuse(nextSocket);
+                        nextSocket = DS_TCP_INVALID_SOCKET;
+                    }
+                    // dsTCP_PEER_UNKNOWN: keep it waiting and decide at the next poll.
+                }
             }
         }
 
-        /* When FREERTOS_SO_REUSE_LISTEN_SOCKET is used, connectedSocket and 
-           listeningSocket are the same, so only close once to avoid double-free */
-        dsGracefulShutdown(listeningSocket);
-        if (connectedSocket != listeningSocket) {
-            dsGracefulShutdown(connectedSocket);
-        }
+        dsGracefulShutdown(connectedSocket);
     }
 }
+
 /**
  * @brief Receives data from a TCP socket.
  *
- * This function receives data from a TCP socket and stores it in the provided buffer.
- * It uses the FreeRTOS_recv function for receiving data, which is platform-specific.
+ * The result is the same on every platform:
+ *  - more than 0: the number of bytes received;
+ *  - 0: the receive timeout expired with no data;
+ *  - less than 0: the client closed the connection, or an error occurred.
  *
  * @param xSocket The socket from which to receive data.
  * @param pvBuffer Pointer to the buffer where received data will be stored.
  * @param uxBufferLength The length of the buffer in bytes.
  * @param xFlags Flags for the receive operation (currently unused).
- * @return The number of bytes received, or -1 on error.
  */
 static int32_t dsTCPRecv( dsSocket_t xSocket, void * pvBuffer, size_t uxBufferLength, BaseType_t xFlags )
 {
     #if (DS_PLATFORM == ESP32)
-    return (int32_t)recv(xSocket, pvBuffer, uxBufferLength, 0);
+    int lResult = recv(xSocket, pvBuffer, uxBufferLength, 0);
+
+    if (lResult == 0)
+    {
+        return -1;      // recv() returns 0 when the client has closed the connection
+    }
+    if ((lResult < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+    {
+        return 0;       // SO_RCVTIMEO expired
+    }
+    return (int32_t)lResult;
     #else
+    /* FreeRTOS_recv() returns 0 when its receive timeout expires. */
     return (int32_t)FreeRTOS_recv(xSocket, pvBuffer, uxBufferLength, 0);
     #endif
 }

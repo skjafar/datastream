@@ -90,6 +90,34 @@
 #define DS_TCP_PORT             2009
 #endif
 
+// TCP socket buffers (FreeRTOS+TCP only; on ESP32 the lwIP settings apply).
+// The RX buffer must hold more than one MSS. With a very small buffer the
+// stack advertises a zero window after a few packets, and a client that sends
+// requests without waiting for each reply then stalls for about 200 ms each
+// time (its zero-window probe timer). Each connection takes these sizes from
+// the heap.
+#ifndef DS_TCP_RX_BUFFER_SIZE
+#define DS_TCP_RX_BUFFER_SIZE   2048    // bytes
+#endif
+
+#ifndef DS_TCP_TX_BUFFER_SIZE
+#define DS_TCP_TX_BUFFER_SIZE   1024    // bytes
+#endif
+
+#ifndef DS_TCP_RX_WINDOW_MSS
+#define DS_TCP_RX_WINDOW_MSS    2       // RX window, in MSS
+#endif
+
+#ifndef DS_TCP_TX_WINDOW_MSS
+#define DS_TCP_TX_WINDOW_MSS    1       // TX window, in MSS
+#endif
+
+// While a client is connected, the TCP task looks for a second client at this
+// interval and refuses it. A lower value refuses faster but costs more CPU.
+#ifndef DS_TCP_ACCEPT_POLL_MS
+#define DS_TCP_ACCEPT_POLL_MS   50
+#endif
+
 /****** UDP Datastream control interface **********/
 // Task Priority
 #ifndef DS_UDP_TASK_PRIORITY

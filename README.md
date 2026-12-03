@@ -4,7 +4,7 @@ A lightweight binary protocol for embedded systems. Read and write device state 
 
 > **Platforms:** ESP32 · STM32 · RP2040 · RP2350 · Generic
 > **Footprint:** ~4–9 KB flash, ~1 KB RAM
-> **Status:** v0.3.4.1
+> **Status:** v0.3.5.0
 
 ---
 
@@ -324,6 +324,9 @@ All options go in `ds_app_config.h`. Everything has a sensible default; override
 | `DS_TCP_PORT` / `DS_UDP_PORT` | `2009` / `2011` |
 | `DS_TCP_TASK_PRIORITY` / `DS_UDP_TASK_PRIORITY` | `tskIDLE_PRIORITY + 6` |
 | `DS_TCP_TASK_STACK_SIZE` / `DS_UDP_TASK_STACK_SIZE` | `2 * configMINIMAL_STACK_SIZE` |
+| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP only; heap, per connection) |
+| `DS_TCP_RX_WINDOW_MSS` / `DS_TCP_TX_WINDOW_MSS` | `2` / `1` |
+| `DS_TCP_ACCEPT_POLL_MS` | `50` (how often a second TCP client is looked for and refused) |
 
 ### Custom definitions
 

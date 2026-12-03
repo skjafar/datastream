@@ -1,6 +1,6 @@
 # Datastream — User Integration Guide
 
-> **Status:** v0.3.4.1
+> **Status:** v0.3.5.0
 
 A full walkthrough for dropping the datastream library into an embedded project without modifying its source. For protocol details and API reference, see [README.md](README.md).
 
@@ -100,7 +100,7 @@ void app_main(void)
 ### 4. Flash and verify
 
 The device will:
-- Accept TCP connections on `DS_TCP_PORT`.
+- Accept TCP connections on `DS_TCP_PORT`, one client at a time. A client can connect again directly after it closes. A second client that connects while one is served is refused: its connection is closed within `DS_TCP_ACCEPT_POLL_MS`.
 - Serve UDP requests on `DS_UDP_PORT`.
 - Respond to broadcast discovery on the same UDP port.
 
@@ -240,6 +240,9 @@ All configuration flows through `ds_app_config.h`. Every macro has a default; se
 | `DS_TCP_PORT` / `DS_UDP_PORT` | `2009` / `2011` |
 | `DS_TCP_TASK_PRIORITY` / `DS_UDP_TASK_PRIORITY` | `tskIDLE_PRIORITY + 6` |
 | `DS_TCP_TASK_STACK_SIZE` / `DS_UDP_TASK_STACK_SIZE` | `2 * configMINIMAL_STACK_SIZE` |
+| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP only; heap, per connection) |
+| `DS_TCP_RX_WINDOW_MSS` / `DS_TCP_TX_WINDOW_MSS` | `2` / `1` |
+| `DS_TCP_ACCEPT_POLL_MS` | `50` (how often a second TCP client is looked for and refused) |
 | `DS_MAX_REGISTERED_TASKS` | `8` |
 
 ### Custom definition files

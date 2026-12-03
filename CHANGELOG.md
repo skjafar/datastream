@@ -2,6 +2,13 @@
 
 All notable changes to the Datastream library.
 
+## [0.3.5.0] - 2026-12-04
+
+- TCP: the listening socket stays open, with a backlog of 2. A client that connects again directly after its close is accepted on the first attempt. Before, the first attempt got a reset while the task opened a new listening socket.
+- TCP: a second client that connects while one is served is refused. The task closes its connection (FIN) within `DS_TCP_ACCEPT_POLL_MS` (default 50 ms), so the client does not wait for a timeout.
+- TCP: new macros `DS_TCP_RX_BUFFER_SIZE` (2048), `DS_TCP_TX_BUFFER_SIZE` (1024), `DS_TCP_RX_WINDOW_MSS` (2) and `DS_TCP_TX_WINDOW_MSS` (1) for the FreeRTOS+TCP socket. The old fixed 128-byte buffers caused a stall of about 200 ms after each 16 packets when a client sent requests without waiting for each reply. Measured on an STM32H7: 96 such requests went from 115 to about 10 500 reads per second. Each connection takes about 3 KB more heap.
+- TCP on ESP32: the same behaviour through lwIP (`select()` finds a waiting client; `SO_RCVTIMEO` sets the poll interval). Not yet built or tested on an ESP32.
+
 ## [0.3.4.1] - 2026-12-03
 
 - TCP: the task assembles whole 8-byte packets from short reads. Before, a short read was a size error, and every later packet of the connection was misaligned and decoded as a random command. A zero-byte read is a receive timeout on FreeRTOS (wait again) and a closed connection on ESP32 (close).
