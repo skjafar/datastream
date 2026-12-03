@@ -244,6 +244,7 @@ static dsSocket_t dsOpenTCPServerSocket(uint16_t port)
 void prvdsTCPTask(void *pvParameters)
 {
     int32_t lBytes, lSent;
+    size_t uxReceived;      // bytes of the current packet already in rxPacket
 
     // Create a socket for listening to incoming connections according to platform
     dsSockaddr_t client;
@@ -306,25 +307,38 @@ void prvdsTCPTask(void *pvParameters)
         DS_LOGI("TCPdatastream Client connected");
 
         lSent = 0;
+        uxReceived = 0U;
         while ( lSent >= 0 )
         {
-            // Receive data from the connected socket
-            lBytes = dsTCPRecv(connectedSocket, rxPacket.buffer, DATASTREAM_INPUT_SIZE, 0);
+            // TCP is a byte stream: one receive can return only part of a packet
+            // (the sender or the network can split it anywhere). Ask only for the
+            // rest of the current packet, keep what has arrived, and process the
+            // packet when all DATASTREAM_INPUT_SIZE bytes are in. Dropping a
+            // short read would misalign every later packet of the connection.
+            lBytes = dsTCPRecv(connectedSocket, &rxPacket.buffer[uxReceived],
+                               DATASTREAM_INPUT_SIZE - uxReceived, 0);
 
-            if (lBytes == DATASTREAM_INPUT_SIZE)
+            if (lBytes > 0)
             {
-                dsProcessPacket(&rxPacket, &txPacket);
+                uxReceived += (size_t)lBytes;
+                if (uxReceived == DATASTREAM_INPUT_SIZE)
+                {
+                    uxReceived = 0U;
+                    dsProcessPacket(&rxPacket, &txPacket);
 
-                lSent = dsTCPSend(connectedSocket, txPacket.buffer, DATASTREAM_OUTPUT_SIZE, 0);
-
+                    lSent = dsTCPSend(connectedSocket, txPacket.buffer, DATASTREAM_OUTPUT_SIZE, 0);
+                }
             }
-            else if (lBytes >= 0)
+            else if (lBytes == 0)
             {
-                // Packet size error, get proper response from datastream
-                dsPacketSizeError((uint16_t)lBytes, &txPacket);
-
-                lSent = dsTCPSend(connectedSocket, txPacket.buffer, DATASTREAM_OUTPUT_SIZE, 0);
-
+                #if (DS_PLATFORM == ESP32)
+                // recv() returns 0 when the peer has closed the connection.
+                DS_LOGI("TCP client closed the connection");
+                break;
+                #else
+                // FreeRTOS_recv() returns 0 when its receive timeout expires with
+                // no data. Keep any part of a packet and wait again.
+                #endif
             }
             else
             {
