@@ -2,6 +2,10 @@
 
 All notable changes to the Datastream library.
 
+## [0.3.4.1] - 2026-12-03
+
+- TCP: the task assembles whole 8-byte packets from short reads. Before, a short read was a size error, and every later packet of the connection was misaligned and decoded as a random command. A zero-byte read is a receive timeout on FreeRTOS (wait again) and a closed connection on ESP32 (close).
+
 ## [0.3.4.0] - 2026-12-02
 
 - New reply `VALUE_ERROR` (-10, "Value error").
