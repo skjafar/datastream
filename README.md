@@ -173,6 +173,8 @@ One fixed-size packet for everything. Little-endian, tightly packed.
 
 *CRC is optional — toggle via `CRC8_ENABLE`. Recommended for UDP.*
 
+*UDP: send one request in each packet, with at least 100 µs between requests or bursts of at most 16. Faster requests are discarded by the network stack. See [UDP Clients: Request Rate](USER_INTEGRATION_GUIDE.md#udp-clients-request-rate).*
+
 ### Request types
 
 | Value | Type | Meaning |

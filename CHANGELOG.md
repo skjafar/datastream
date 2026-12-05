@@ -2,6 +2,10 @@
 
 All notable changes to the Datastream library.
 
+## [Unreleased]
+
+- Documents: new section "UDP Clients: Request Rate" in `USER_INTEGRATION_GUIDE.md`, and a note in `README.md`. A UDP client sends one request in each packet, with at least 100 µs between requests, or bursts of at most 16. Faster requests overflow the UDP socket queue, and the stack discards them with no error. Measured on an STM32H7 with FreeRTOS+TCP: 96 requests with no gap got about 17–20 replies; with a 100 µs gap, all 96. No code change.
+
 ## [0.3.5.0] - 2026-12-04
 
 - TCP: the listening socket stays open, with a backlog of 2. A client that connects again directly after its close is accepted on the first attempt. Before, the first attempt got a reset while the task opened a new listening socket.

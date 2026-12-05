@@ -25,6 +25,7 @@ A full walkthrough for dropping the datastream library into an embedded project 
 12. [Testing Your Setup](#testing-your-setup)
 13. [Troubleshooting](#troubleshooting)
 14. [Best Practices](#best-practices)
+15. [UDP Clients: Request Rate](#udp-clients-request-rate)
 
 ---
 
@@ -725,6 +726,7 @@ print(f"Parameter 0 = {value}   (status: {status})")
 | Client receives garbage | Protocol mismatch | Use `<HHI` packing (16-bit type/addr) — not `<BB I` |
 | Writes return `-5` (permission) | No control interface claimed | Send a `CONTROL_INTERFACE` packet first, or register your task |
 | Parameters lost on reboot | Flash hooks not overridden | Implement `dsWriteParametersToFlash()` / `dsReadParametersFromFlash()` |
+| UDP: only about 16 replies to a fast burst of requests | Requests sent with no gap fill the UDP socket queue | Obey the [UDP request rate rule](#udp-clients-request-rate) |
 
 ---
 
@@ -781,6 +783,30 @@ IntelliSense/indexer artefact — the real build succeeds. Regenerate the index 
 4. **Version-control your config.** `ds_app_config.h` and your register/parameter headers are *application* code — keep them in your repo, not vendored alongside the library.
 5. **Start from `examples/`.** Copy `ds_app_config_example.h`, `ds_app_register_names_example.h`, `ds_app_parameter_names_example.h` and adapt — don't edit the examples in place.
 6. **Use defaults when you can.** The library's sensible defaults keep `ds_app_config.h` short and your intent clear.
+
+---
+
+## UDP Clients: Request Rate
+
+The UDP task reads one request, sends its reply, and then reads the next request. A burst of requests with no gap arrives faster than the task reads them. The network stack keeps them in the socket queue. When the queue is full, the stack discards the next requests. It sends no error, and on FreeRTOS+TCP no counter shows these discards.
+
+**Rule for UDP clients on `DS_UDP_PORT`:**
+
+- Send each request in its own UDP packet. The task reads only the first 8-byte request (9 bytes with CRC) of a packet, and sends one reply.
+- Put a gap of at least **100 µs** between two requests, **or**
+- Send a burst of at most **16** requests, then wait for the replies before the next burst.
+- A client that sends one request and waits for its reply before the next one (stop-and-wait) obeys the rule.
+- For many reads at a high rate, use TCP (`DS_TCP_PORT`). TCP has flow control and does not lose requests.
+
+**Where the numbers come from.** The limit is the UDP socket queue of the application's network stack, not the library. On FreeRTOS+TCP it is `ipconfigUDP_MAX_RX_PACKETS` in `FreeRTOSIPConfig.h`. The numbers above are for the SCE-CC board (STM32H747 CM4, FreeRTOS+TCP V4.4.2, `ipconfigUDP_MAX_RX_PACKETS` 16, 64 network buffers). Measured there with 96 read requests in each burst:
+
+| Gap between requests | Replies for each burst of 96 |
+|---|---|
+| None | about 17–20 (the queue holds 16) |
+| 50 µs | about 88 |
+| 100 µs, 200 µs, 500 µs | 96 |
+
+With no gap and from about 64 requests in one burst, the network buffers also become empty. The Ethernet driver then drops other frames too (TCP, ping). On a different board or stack, measure the limits again, or keep the gap larger.
 
 ---
 
