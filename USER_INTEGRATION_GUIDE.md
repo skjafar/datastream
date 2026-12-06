@@ -1,6 +1,6 @@
 # Datastream — User Integration Guide
 
-> **Status:** v0.3.5.0
+> **Status:** v0.3.6.0
 
 A full walkthrough for dropping the datastream library into an embedded project without modifying its source. For protocol details and API reference, see [README.md](README.md).
 
@@ -241,7 +241,7 @@ All configuration flows through `ds_app_config.h`. Every macro has a default; se
 | `DS_TCP_PORT` / `DS_UDP_PORT` | `2009` / `2011` |
 | `DS_TCP_TASK_PRIORITY` / `DS_UDP_TASK_PRIORITY` | `tskIDLE_PRIORITY + 6` |
 | `DS_TCP_TASK_STACK_SIZE` / `DS_UDP_TASK_STACK_SIZE` | `2 * configMINIMAL_STACK_SIZE` |
-| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP only; heap, per connection) |
+| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP socket buffers; heap, per connection). The TX size also sets the reply batch on all platforms: up to TX size / 8 replies in one send, with 2 × TX size of static RAM |
 | `DS_TCP_RX_WINDOW_MSS` / `DS_TCP_TX_WINDOW_MSS` | `2` / `1` |
 | `DS_TCP_ACCEPT_POLL_MS` | `50` (how often a second TCP client is looked for and refused) |
 | `DS_MAX_REGISTERED_TASKS` | `8` |
@@ -783,6 +783,32 @@ IntelliSense/indexer artefact — the real build succeeds. Regenerate the index 
 4. **Version-control your config.** `ds_app_config.h` and your register/parameter headers are *application* code — keep them in your repo, not vendored alongside the library.
 5. **Start from `examples/`.** Copy `ds_app_config_example.h`, `ds_app_register_names_example.h`, `ds_app_parameter_names_example.h` and adapt — don't edit the examples in place.
 6. **Use defaults when you can.** The library's sensible defaults keep `ds_app_config.h` short and your intent clear.
+
+---
+
+## TCP Clients: Pipelined Requests
+
+A TCP client on `DS_TCP_PORT` can send many requests in one write, and then read the replies. TCP keeps no message boundaries, so the client reads the replies as one byte stream: 8 bytes for each reply (9 with CRC), in the sequence of the requests.
+
+**How the task sends the replies (from v0.3.6.0):**
+
+- One receive reads all the bytes that are in the socket at that time, up to `DS_TCP_TX_BUFFER_SIZE / 8` requests (128 by default).
+- The task processes each complete request, then sends all the replies with one send. A request that is cut between two reads is completed with the next read.
+- A single request gets its reply at once. The task waits only for the first byte, not for more requests.
+- Before a system command (`SYS_COMMAND`), the task first sends the replies of the earlier requests, because a command such as `RESET_FIRMWARE` resets the device at once. A received system command is processed also when the client is gone.
+- When a send fails, the task closes the connection.
+
+**Why.** Before v0.3.6.0, each reply was a separate TCP segment. On FreeRTOS+TCP all TCP sockets share one pool of segment descriptors (`ipconfigTCP_WIN_SEG_COUNT`). A client that was lost during a pipelined write (for example after a cable pull) kept its unacknowledged segments, and the other TCP sockets of the device could not send data until that connection closed. Now such a client holds one or two segments.
+
+**Measured** on the SCE-CC board (STM32H747 CM4, FreeRTOS+TCP V4.4.2, default buffer sizes):
+
+| Test | v0.3.5.0 | v0.3.6.0 |
+|---|---|---|
+| Reply segments for one write of 96 requests | 96 | 1 |
+| 96 requests in one write | about 10 000 reads/s | about 80 000–115 000 reads/s |
+| 500 requests in one write | about 10 300 reads/s | about 135 000–150 000 reads/s |
+| Single request and reply | about 1 700 reads/s | about 1 700 reads/s |
+| Other TCP port (CLI) while a client is lost during a write of 200 requests | no data for about 12 s | no delay |
 
 ---
 

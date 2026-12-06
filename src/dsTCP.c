@@ -27,6 +27,7 @@ TaskHandle_t dsTCPTaskHandle = NULL;
 static void prvdsTCPTask(void *pvParameters);
 static int32_t dsTCPRecv( dsSocket_t xSocket, void *pvBuffer, size_t uxBufferLength, BaseType_t xFlags);
 static int32_t dsTCPSend( dsSocket_t xSocket, const void * pvBuffer, size_t uxDataLength, BaseType_t xFlags );
+static int32_t dsTCPSendAll( dsSocket_t xSocket, const uint8_t * pucBuffer, size_t uxDataLength );
 
 /**
  * @brief Creates and starts the TCP datastream FreeRTOS task.
@@ -126,6 +127,24 @@ static void dsGracefulShutdown( dsSocket_t xSocket )
 
 /* Time between the FIN to a refused client and the close of its socket. */
 #define DS_TCP_REFUSE_DELAY_MS  10
+
+/* Reply batching: the task reads all the requests that are in the RX buffer
+ * (up to DS_TCP_BATCH_MAX), processes them and sends all their replies with one
+ * send. A pipelined write of many requests then gives one TCP segment, not one
+ * segment for each reply. All TCP sockets share the segment descriptors of the
+ * stack, so a client that is lost during such a write holds only one or two of
+ * them. One block of replies fills the TX buffer at most, so a send does not
+ * wait for space when the client reads its replies. */
+#define DS_TCP_BATCH_MAX        (DS_TCP_TX_BUFFER_SIZE / DATASTREAM_OUTPUT_SIZE)
+
+#if (DS_TCP_BATCH_MAX < 1)
+#error "DS_TCP_TX_BUFFER_SIZE must hold at least one reply (DATASTREAM_OUTPUT_SIZE)"
+#endif
+
+/* Request and reply blocks. Static: they are too large for the task stack, and
+ * there is only one TCP datastream task. */
+static uint8_t ucRequestBlock[DS_TCP_BATCH_MAX * DATASTREAM_INPUT_SIZE];
+static uint8_t ucReplyBlock[DS_TCP_BATCH_MAX * DATASTREAM_OUTPUT_SIZE];
 
 /* State of the served client, as seen when another client is waiting. */
 typedef enum
@@ -344,7 +363,9 @@ static void dsTCPRefuse(dsSocket_t xSocket)
  *
  * - Opens one listening socket on the port given in pvParameters.
  * - Serves one client at a time: it receives packets of DATASTREAM_INPUT_SIZE
- *   bytes, processes each one and sends the reply.
+ *   bytes and processes each one. The replies to all the requests of one read
+ *   go out with one send (see DS_TCP_BATCH_MAX). A single request gets its
+ *   reply at once.
  * - A client that connects again directly after its own close is served on
  *   its first attempt (the listen backlog keeps a place for it).
  * - A second client that connects while one is served is refused at once.
@@ -357,7 +378,9 @@ static void dsTCPRefuse(dsSocket_t xSocket)
 void prvdsTCPTask(void *pvParameters)
 {
     int32_t lBytes, lSent;
-    size_t uxReceived;      // bytes of the current packet already in rxPacket
+    size_t uxReceived;      // bytes in ucRequestBlock (complete requests and the start of the next one)
+    size_t uxDone;          // bytes of ucRequestBlock already processed in this read
+    size_t uxReplyLength;   // bytes of replies in ucReplyBlock, not yet sent
     TickType_t xLastPoll;   // last time the task looked for a second client
     dsTCPPeerState_t xPeer;
 
@@ -408,23 +431,55 @@ void prvdsTCPTask(void *pvParameters)
         xLastPoll = xTaskGetTickCount();
         while (lSent >= 0)
         {
-            // TCP is a byte stream: one receive can return only part of a packet
-            // (the sender or the network can split it anywhere). Ask only for the
-            // rest of the current packet, keep what has arrived, and process the
-            // packet when all DATASTREAM_INPUT_SIZE bytes are in. Dropping a
-            // short read would misalign every later packet of the connection.
-            lBytes = dsTCPRecv(connectedSocket, &rxPacket.buffer[uxReceived],
-                               DATASTREAM_INPUT_SIZE - uxReceived, 0);
+            // One receive returns all the bytes that are in the RX buffer, up to
+            // the free space of the block. It waits only for the first byte, so
+            // a single request is processed at once. TCP is a byte stream: a read
+            // can end in the middle of a request. Keep that part and complete it
+            // with the next read. Dropping it would misalign all later requests.
+            lBytes = dsTCPRecv(connectedSocket, &ucRequestBlock[uxReceived],
+                               sizeof(ucRequestBlock) - uxReceived, 0);
 
             if (lBytes > 0)
             {
                 uxReceived += (size_t)lBytes;
-                if (uxReceived == DATASTREAM_INPUT_SIZE)
-                {
-                    uxReceived = 0U;
-                    dsProcessPacket(&rxPacket, &txPacket);
+                uxDone = 0U;
+                uxReplyLength = 0U;
 
-                    lSent = dsTCPSend(connectedSocket, txPacket.buffer, DATASTREAM_OUTPUT_SIZE, 0);
+                // Process each complete request; collect the replies in one block.
+                // The block holds one reply for each request that fits in
+                // ucRequestBlock, so it cannot overflow.
+                while ((lSent >= 0) && ((uxReceived - uxDone) >= DATASTREAM_INPUT_SIZE))
+                {
+                    memcpy(rxPacket.buffer, &ucRequestBlock[uxDone], DATASTREAM_INPUT_SIZE);
+                    uxDone += DATASTREAM_INPUT_SIZE;
+
+                    // A system command can reset the device at once. Send the
+                    // replies of the earlier requests first, so they are not lost.
+                    // If this send fails (the client is gone), still process the
+                    // command: it was received, as were the requests before it.
+                    // The loop then stops (lSent < 0) and the connection closes.
+                    if ((rxPacket.contents.type == ds_type_SYS_COMMAND) && (uxReplyLength > 0U))
+                    {
+                        lSent = dsTCPSendAll(connectedSocket, ucReplyBlock, uxReplyLength);
+                        uxReplyLength = 0U;
+                    }
+
+                    dsProcessPacket(&rxPacket, &txPacket);
+                    memcpy(&ucReplyBlock[uxReplyLength], txPacket.buffer, DATASTREAM_OUTPUT_SIZE);
+                    uxReplyLength += DATASTREAM_OUTPUT_SIZE;
+                }
+
+                // Send all the replies of this read with one send.
+                if ((lSent >= 0) && (uxReplyLength > 0U))
+                {
+                    lSent = dsTCPSendAll(connectedSocket, ucReplyBlock, uxReplyLength);
+                }
+
+                // Move the start of an incomplete request to the front of the block.
+                if (uxDone > 0U)
+                {
+                    uxReceived -= uxDone;
+                    memmove(ucRequestBlock, &ucRequestBlock[uxDone], uxReceived);
                 }
             }
             else if (lBytes < 0)
@@ -499,6 +554,33 @@ static int32_t dsTCPRecv( dsSocket_t xSocket, void * pvBuffer, size_t uxBufferLe
     /* FreeRTOS_recv() returns 0 when its receive timeout expires. */
     return (int32_t)FreeRTOS_recv(xSocket, pvBuffer, uxBufferLength, 0);
     #endif
+}
+
+/**
+ * @brief Sends all the bytes of a buffer over a TCP socket.
+ *
+ * A send can take only part of the data (for example when its timeout expires
+ * while the TX buffer is full). The rest is then sent with more sends. A partial
+ * block would misalign all later replies of the connection for the client.
+ *
+ * @return The number of bytes sent (uxDataLength), or -1 when a send fails or
+ *         takes no data (the client is lost or the connection is closed).
+ */
+static int32_t dsTCPSendAll( dsSocket_t xSocket, const uint8_t * pucBuffer, size_t uxDataLength )
+{
+    size_t uxSent = 0U;
+    int32_t lResult;
+
+    while (uxSent < uxDataLength)
+    {
+        lResult = dsTCPSend(xSocket, &pucBuffer[uxSent], uxDataLength - uxSent, 0);
+        if (lResult <= 0)
+        {
+            return -1;
+        }
+        uxSent += (size_t)lResult;
+    }
+    return (int32_t)uxSent;
 }
 
 /**

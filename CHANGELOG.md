@@ -2,8 +2,14 @@
 
 All notable changes to the Datastream library.
 
-## [Unreleased]
+## [0.3.6.0] - 2026-12-05
 
+- TCP: reply batching. One receive reads all the requests that are in the socket (up to `DS_TCP_TX_BUFFER_SIZE / 8`, 128 by default), and one send sends all their replies. A pipelined write of 96 requests gives one TCP segment, not 96. On FreeRTOS+TCP a client that is lost during such a write now holds one or two of the shared segment descriptors, so the other TCP sockets keep working (before: no TCP data for about 12 s in the test, and up to about 60 s after a cable pull). Measured on an STM32H7: 96 requests in one write went from about 10 000 to about 80 000–115 000 reads per second; single requests are not slower (about 1 700 per second). No client change is necessary: TCP keeps no message boundaries.
+- TCP: before a system command, the task sends the replies of the earlier requests of the same read, so a `RESET_FIRMWARE` does not lose them. If that send fails (the client is gone), the task still processes the received command, as before, and then closes the connection.
+- TCP: a partial send is completed with more sends. A failed send closes the connection. Before, a short send was ignored, and the client then read misaligned replies.
+- TCP: the task keeps a request block and a reply block of `DS_TCP_TX_BUFFER_SIZE` bytes each in static RAM (2 KB by default).
+- TCP on ESP32: the same code through lwIP. It builds with ESP-IDF v5.5.2 (no warnings); not yet tested on an ESP32.
+- Documents: new section "TCP Clients: Pipelined Requests" in `USER_INTEGRATION_GUIDE.md`.
 - Documents: new section "UDP Clients: Request Rate" in `USER_INTEGRATION_GUIDE.md`, and a note in `README.md`. A UDP client sends one request in each packet, with at least 100 µs between requests, or bursts of at most 16. Faster requests overflow the UDP socket queue, and the stack discards them with no error. Measured on an STM32H7 with FreeRTOS+TCP: 96 requests with no gap got about 17–20 replies; with a 100 µs gap, all 96. No code change.
 
 ## [0.3.5.0] - 2026-12-04

@@ -100,6 +100,10 @@
 #define DS_TCP_RX_BUFFER_SIZE   2048    // bytes
 #endif
 
+// The TX buffer size also sets the size of the reply batch, on all platforms:
+// the TCP task sends the replies to up to DS_TCP_TX_BUFFER_SIZE / 8 requests
+// (128) with one send. The task keeps a request block and a reply block of this
+// size in static RAM (2 x 1024 bytes by default).
 #ifndef DS_TCP_TX_BUFFER_SIZE
 #define DS_TCP_TX_BUFFER_SIZE   1024    // bytes
 #endif

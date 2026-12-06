@@ -3,8 +3,8 @@
 A lightweight binary protocol for embedded systems. Read and write device state over TCP or UDP using a fixed 8-byte packet — no parsing, no framing, no allocator.
 
 > **Platforms:** ESP32 · STM32 · RP2040 · RP2350 · Generic
-> **Footprint:** ~4–9 KB flash, ~1 KB RAM
-> **Status:** v0.3.5.0
+> **Footprint:** ~4–9 KB flash, ~1 KB RAM, plus 2 KB static RAM for the TCP reply batching (`DS_TCP_TX_BUFFER_SIZE` × 2)
+> **Status:** v0.3.6.0
 
 ---
 
@@ -173,6 +173,8 @@ One fixed-size packet for everything. Little-endian, tightly packed.
 
 *CRC is optional — toggle via `CRC8_ENABLE`. Recommended for UDP.*
 
+*TCP: a client can send many requests in one write (pipelined). The replies to all the requests that arrive together go out in one send, in the request sequence. See [TCP Clients: Pipelined Requests](USER_INTEGRATION_GUIDE.md#tcp-clients-pipelined-requests).*
+
 *UDP: send one request in each packet, with at least 100 µs between requests or bursts of at most 16. Faster requests are discarded by the network stack. See [UDP Clients: Request Rate](USER_INTEGRATION_GUIDE.md#udp-clients-request-rate).*
 
 ### Request types
@@ -326,7 +328,7 @@ All options go in `ds_app_config.h`. Everything has a sensible default; override
 | `DS_TCP_PORT` / `DS_UDP_PORT` | `2009` / `2011` |
 | `DS_TCP_TASK_PRIORITY` / `DS_UDP_TASK_PRIORITY` | `tskIDLE_PRIORITY + 6` |
 | `DS_TCP_TASK_STACK_SIZE` / `DS_UDP_TASK_STACK_SIZE` | `2 * configMINIMAL_STACK_SIZE` |
-| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP only; heap, per connection) |
+| `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP socket buffers; heap, per connection). The TX size also sets the reply batch on all platforms: up to TX size / 8 replies in one send, with 2 × TX size of static RAM |
 | `DS_TCP_RX_WINDOW_MSS` / `DS_TCP_TX_WINDOW_MSS` | `2` / `1` |
 | `DS_TCP_ACCEPT_POLL_MS` | `50` (how often a second TCP client is looked for and refused) |
 
