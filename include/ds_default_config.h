@@ -143,6 +143,71 @@
 #define DS_UDP_PORT             2011
 #endif
 
+/****** Stream (continuous data over UDP, dsStream.h) **********/
+// Set to 1 to compile the stream feature (default: 0, compiles to nothing)
+#ifndef DS_STREAM_ENABLE
+#define DS_STREAM_ENABLE            0
+#endif
+
+// UDP port of the stream (control messages and data). One host at a time
+// subscribes; another host gets FULL.
+#ifndef DS_STREAM_PORT
+#define DS_STREAM_PORT              2012
+#endif
+
+// Task priority: keep it below the request/response tasks, so that the
+// stream never makes the register link slower
+#ifndef DS_STREAM_TASK_PRIORITY
+#define DS_STREAM_TASK_PRIORITY     (tskIDLE_PRIORITY + 5)
+#endif
+
+// Task stack size, in words
+#ifndef DS_STREAM_TASK_STACK_SIZE
+#define DS_STREAM_TASK_STACK_SIZE   256
+#endif
+
+// Task name
+#ifndef DS_STREAM_TASK_NAME
+#define DS_STREAM_TASK_NAME         "[DS] Stream"
+#endif
+
+// Maximum number of registered sources
+#ifndef DS_STREAM_MAX_SOURCES
+#define DS_STREAM_MAX_SOURCES       4
+#endif
+
+// Default lease in ms; a host must renew within it, else its stream stops
+#ifndef DS_STREAM_LEASE_MS
+#define DS_STREAM_LEASE_MS          2000
+#endif
+
+// Longest time in ms that a partial data packet waits before it is sent.
+// It is also the longest wait of the task between two polls.
+#ifndef DS_STREAM_FLUSH_MS
+#define DS_STREAM_FLUSH_MS          10
+#endif
+
+// FreeRTOS+TCP only: the task sends a data packet only when at least this
+// number of network buffers is free, else it drops the packet and counts it.
+// This keeps buffers free for the other sockets. 0 = no check.
+#ifndef DS_STREAM_TX_RESERVE
+#define DS_STREAM_TX_RESERVE        16
+#endif
+
+// Set to 1 to build dsStream.c with -O2 (GCC "#pragma GCC optimize") when the
+// project builds with less optimisation, for example -O0 in a debug build.
+#ifndef DS_STREAM_OPTIMIZE_O2
+#define DS_STREAM_OPTIMIZE_O2       0
+#endif
+
+// Static buffer in bytes for the frames of one read. The task reads once in
+// each loop and gives the CPU back after it, so this also sets the most frames
+// in one loop: 8192 B = 256 frames of 8 channels. A smaller device can use less
+// (at least 128 B); the task then catches up more slowly after a delay.
+#ifndef DS_STREAM_WORK_BYTES
+#define DS_STREAM_WORK_BYTES        8192
+#endif
+
 /****** CLI over TCP interface **********/
 // Enable CLI over TCP feature
 // Set to 1 to enable, 0 to disable (default: disabled, compiles to nothing)

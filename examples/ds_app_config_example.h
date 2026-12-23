@@ -35,6 +35,10 @@
 #define DS_TCP_PORT             2009
 #define DS_UDP_PORT             2011
 
+// Optional data stream over UDP (dsStream.h, docs/stream-protocol.md)
+// #define DS_STREAM_ENABLE        1
+// #define DS_STREAM_PORT          2012
+
 // Board identification for auto-detection
 #define DS_BOARD_TYPE           1               // Your custom board type
 #define DS_BOARD_NAME           "MyBoard"       // Your board name

@@ -1,6 +1,6 @@
 # Datastream — User Integration Guide
 
-> **Status:** v0.3.6.0
+> **Status:** v0.4.0.0
 
 A full walkthrough for dropping the datastream library into an embedded project without modifying its source. For protocol details and API reference, see [README.md](README.md).
 
@@ -26,6 +26,7 @@ A full walkthrough for dropping the datastream library into an embedded project 
 13. [Troubleshooting](#troubleshooting)
 14. [Best Practices](#best-practices)
 15. [UDP Clients: Request Rate](#udp-clients-request-rate)
+16. [Streaming (Optional)](#streaming-optional)
 
 ---
 
@@ -842,3 +843,87 @@ With no gap and from about 64 requests in one burst, the network buffers also be
 - **Generated API docs** — `doxygen Doxyfile`, then open `docs/html/index.html`
 - **Helper scripts** — `tools/mock_esp32_discovery.py`, `tools/test_udp_receive.py`, `tools/test_discovery.py`
 - **Commercial licensing** — [COMMERCIAL.md](COMMERCIAL.md)
+
+---
+
+## Streaming (Optional)
+
+From v0.4.0.0 the library can send continuous data, for example an ADC at 48 kHz, on its own UDP port (`DS_STREAM_PORT`, default 2012). The protocol is in [docs/stream-protocol.md](docs/stream-protocol.md).
+
+### Enable it
+
+```c
+/* ds_app_config.h */
+#define DS_STREAM_ENABLE        1
+#define DS_STREAM_PORT          2012
+```
+
+Add `src/dsStream.c` to the build (ESP-IDF: to the `SRCS` of the component).
+
+### Describe a source
+
+The library keeps no copy of the data. Each source gives its frames through a `read` callback, from its own store (for example a ring in RAM).
+
+```c
+#include "dsStream.h"
+
+#define CAP 4096u                                  /* frames in the store */
+static int32_t  store[CAP][2];
+static volatile uint64_t head;                     /* index after the newest frame */
+
+/* Copy frames from "index", or from the oldest frame still kept. Never block. */
+static uint32_t adc_read(void *ctx, uint64_t index, void *dst, uint32_t max, uint64_t *first)
+{
+    uint64_t h = head, oldest = (h > CAP) ? h - CAP : 0;
+    uint64_t start = (index > oldest) ? index : oldest;
+    uint32_t n = (start >= h) ? 0 : (h - start > max) ? max : (uint32_t)(h - start);
+    for (uint32_t k = 0; k < n; k++)
+        memcpy((int32_t *)dst + 2 * k, store[(start + k) % CAP], sizeof(store[0]));
+    *first = start;
+    return n;
+}
+static uint64_t adc_newest(void *ctx) { return head; }
+
+static ds_stream_channel_t adc_ch[2] = {
+    { "AIN0", "V", DS_ST_I32, 1.0e-5f, 0.0f },     /* volts = counts * scale + offset */
+    { "AIN1", "V", DS_ST_I32, 1.0e-5f, 0.0f },
+};
+static ds_stream_source_t adc_src = { 1, "ADC", 2, 10000.0f, adc_ch, adc_read, adc_newest, NULL };
+
+void app_stream_init(void)
+{
+    dsStreamRegisterSource(&adc_src);
+    dsStreamTaskCreate();                          /* after the network is up */
+}
+
+/* Producer: store one frame, then wake the stream task (for example once per block). */
+void app_new_frame(int32_t a0, int32_t a1)
+{
+    store[head % CAP][0] = a0;
+    store[head % CAP][1] = a1;
+    head++;
+    dsStreamDataReady();
+}
+```
+
+- **Concurrency:** the producer writes a frame before it moves `head`, and the reader copies only frames below `head`. A reader that falls behind by about the store size can read a frame that the producer writes at the same time; keep the store much larger than the frames of one `DS_STREAM_FLUSH_MS`, or check the frames after the copy (as the SCE firmware does with its block headers). On a 32-bit core, read a 64-bit `head` in a way that cannot tear, or keep a 32-bit counter.
+- **Index:** each frame has an absolute index. A jump of the index (`*first` higher than `index`) is a gap that the host sees in `gap_frames`.
+- **Descriptor change:** change the scale, the offset or the rate, then call `dsStreamDescriptorChanged(handle)`.
+- **State:** `dsStreamSetState(handle, DS_SRC_FROZEN)` when the source keeps its history and adds no frames; the host sees it in DESCRIBE, STATUS and the data flags.
+- **Types:** each channel has its own type (I32, F32 or U32), 4 bytes each, so one source can carry a record of mixed values.
+
+### Rules
+
+- **The task never blocks in a socket call.** On FreeRTOS+TCP it sends only when at least `DS_STREAM_TX_RESERVE` network buffers are free, else it drops the packet and counts it. The host sees the drop as a jump in the sequence.
+- **One read for each loop:** the task reads at most `DS_STREAM_WORK_BYTES` (8 KB) of frames, then waits at least one tick, so that lower tasks run.
+- **Priority:** keep `DS_STREAM_TASK_PRIORITY` below the request/response tasks, so that the register link stays responsive, and below each task that must not wait (for example a task that does polled I2C transfers). The source keeps its frames, so a low priority only delays the stream; frames that the source no longer has are counted as gaps.
+- **Bus load:** the `read` callback runs once for each loop. If the store is in slow external memory that other bus masters also use, read the newest frames from fast internal RAM when the source has them there (the SCE-CC firmware reads the newest block from its AXI ping-pong).
+- **One subscriber:** one host at a time. Another host gets FULL. A new SUBSCRIBE from the subscriber starts a new stream.
+
+### Test it
+
+```bash
+python3 tools/test_stream.py 192.168.1.50 describe
+python3 tools/test_stream.py 192.168.1.50 stream 1 --seconds 60 --require-clean
+make -C tests/host                     # unit test of the core on the PC
+```

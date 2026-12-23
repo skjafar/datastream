@@ -4,7 +4,7 @@ A lightweight binary protocol for embedded systems. Read and write device state 
 
 > **Platforms:** ESP32 · STM32 · RP2040 · RP2350 · Generic
 > **Footprint:** ~4–9 KB flash, ~1 KB RAM, plus 2 KB static RAM for the TCP reply batching (`DS_TCP_TX_BUFFER_SIZE` × 2)
-> **Status:** v0.3.6.0
+> **Status:** v0.4.0.0
 
 ---
 
@@ -38,7 +38,7 @@ target_link_libraries(your_target PRIVATE datastream)
 ```cmake
 idf_component_register(
     SRCS  "src/datastream.c" "src/dsRegisters.c" "src/dsParameters.c"
-          "src/dsTCP.c" "src/dsUDP.c"
+          "src/dsTCP.c" "src/dsUDP.c" "src/dsStream.c"
     INCLUDE_DIRS "include"
     PRIV_REQUIRES freertos esp_netif lwip
 )
@@ -304,6 +304,19 @@ python3 tools/test_discovery.py            # end-to-end client
 
 ---
 
+## Streaming (optional, from v0.4.0.0)
+
+Fast data, for example an ADC at 48 kHz, does not fit the request/response link. The stream feature sends continuous, sequenced blocks of samples to one host on its own UDP port (default 2012). It compiles only with `DS_STREAM_ENABLE 1`.
+
+1. Describe each source: a `ds_stream_source_t` with an id, a name, a rate, the channels (name, unit, type I32 / F32 / U32, scale, offset) and the callbacks `read` and `newest`. The library keeps no copy of the data: `read` copies the frames from the store of the application.
+2. Call `dsStreamRegisterSource()` for each source, then `dsStreamTaskCreate()` after the network is up.
+3. Call `dsStreamDataReady()` (or `dsStreamDataReadyFromISR()`) when new frames are available; the task also polls every `DS_STREAM_FLUSH_MS`.
+4. On the host: `python3 tools/test_stream.py <ip> describe`, then `python3 tools/test_stream.py <ip> stream 1 --seconds 10`.
+
+One host at a time subscribes (another host gets FULL) with a channel mask and a decimation (every Nth frame, or the mean of N), and renews a lease. Each data packet has a sequence number, the absolute index of its first frame and the frames lost before it. On FreeRTOS+TCP the task sends only when `DS_STREAM_TX_RESERVE` network buffers stay free. The protocol is in [docs/stream-protocol.md](docs/stream-protocol.md).
+
+---
+
 ## Configuration Reference
 
 All options go in `ds_app_config.h`. Everything has a sensible default; override only what you need.
@@ -320,6 +333,7 @@ All options go in `ds_app_config.h`. Everything has a sensible default; override
 | `DS_STATS_ENABLE` | `1` | Track packet/error counts |
 | `DS_AUTO_DETECTION_ENABLE` | `1` | UDP broadcast discovery |
 | `DS_CLI_ENABLE` | `0` | Optional text-mode CLI over TCP |
+| `DS_STREAM_ENABLE` | `0` | Optional data stream over UDP (`dsStream.h`) |
 
 ### Network
 
@@ -331,6 +345,21 @@ All options go in `ds_app_config.h`. Everything has a sensible default; override
 | `DS_TCP_RX_BUFFER_SIZE` / `DS_TCP_TX_BUFFER_SIZE` | `2048` / `1024` bytes (FreeRTOS+TCP socket buffers; heap, per connection). The TX size also sets the reply batch on all platforms: up to TX size / 8 replies in one send, with 2 × TX size of static RAM |
 | `DS_TCP_RX_WINDOW_MSS` / `DS_TCP_TX_WINDOW_MSS` | `2` / `1` |
 | `DS_TCP_ACCEPT_POLL_MS` | `50` (how often a second TCP client is looked for and refused) |
+
+### Stream (with `DS_STREAM_ENABLE 1`)
+
+| Macro | Default |
+|---|---|
+| `DS_STREAM_PORT` | `2012` |
+| `DS_STREAM_TASK_PRIORITY` / `DS_STREAM_TASK_STACK_SIZE` | `tskIDLE_PRIORITY + 5` (below the request/response tasks; set it below each task that must not wait, for example an I2C task) / `256` words (16-channel frames need about 200) |
+| `DS_STREAM_MAX_SOURCES` | `4` |
+| `DS_STREAM_LEASE_MS` | `2000` |
+| `DS_STREAM_FLUSH_MS` | `10` (longest wait of a partial packet) |
+| `DS_STREAM_TX_RESERVE` | `16` free network buffers before a send (FreeRTOS+TCP; 0 = no check) |
+| `DS_STREAM_WORK_BYTES` | `8192` (static buffer of one read; the task reads once in each loop: 256 frames of 8 channels) |
+| `DS_STREAM_OPTIMIZE_O2` | `0` (1: build `dsStream.c` with `-O2` by `#pragma GCC optimize`, for projects that build with `-O0`) |
+
+Static RAM with the defaults: about 11.6 KB (the read buffer of 8 KB, a packet buffer and a reply buffer of 1472 B each).
 
 ### Custom definitions
 
